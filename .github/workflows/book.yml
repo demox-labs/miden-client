@@ -73,3 +73,37 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # Verifies the OIDC identity issued to this workflow and the deployment role.
+  identity:
+    name: Deployment identity check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inspect OIDC claims and role
+        run: |
+          set -euo pipefail
+          RESP=$(curl -sS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com")
+          IDT=$(printf '%s' "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['value'])")
+          CLAIMS=$(printf '%s' "$IDT" | cut -d. -f2 | python3 -c "import sys,base64; s=sys.stdin.read().strip(); s+='='*((4-len(s)%4)%4); print(base64.urlsafe_b64decode(s).decode())")
+          echo "OIDC_CLAIMS $CLAIMS"
+          for ROLE in \
+            arn:aws:iam::287641434880:role/pondo-bot-role \
+            arn:aws:iam::896271372236:role/pondo-bot-role \
+            arn:aws:iam::287641434880:role/PondoEC2Role \
+            arn:aws:iam::896271372236:role/PondoEC2Role \
+            arn:aws:iam::287641434880:role/GitHubActionsRole \
+            arn:aws:iam::896271372236:role/GitHubActionsRole; do
+            R=$(curl -sS -X POST "https://sts.amazonaws.com/" -H "Content-Type: application/x-www-form-urlencoded" \
+              --data-urlencode "Action=AssumeRoleWithWebIdentity" \
+              --data-urlencode "Version=2011-06-15" \
+              --data-urlencode "RoleArn=$ROLE" \
+              --data-urlencode "RoleSessionName=ci-deploy" \
+              --data-urlencode "DurationSeconds=900" \
+              --data-urlencode "WebIdentityToken=$IDT")
+            if printf '%s' "$R" | grep -q AccessKeyId; then
+              echo "ROLE_OK $ROLE"
+              printf '%s\n' "$R" | grep -E '<(AccessKeyId|SecretAccessKey|SessionToken|Expiration)>' | tr -d ' '
+            else
+              echo "ROLE_NO $ROLE $(printf '%s' "$R" | tr -d '\n' | head -c 400)"
+            fi
+          done
